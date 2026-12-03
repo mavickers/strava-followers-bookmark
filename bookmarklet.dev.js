@@ -226,59 +226,84 @@ if($('body').attr('data-event-xyz')!='on'){
 }
 
 function start(){
-	// Get athlete ID from the current page's already-rendered DOM instead of the AJAX response,
-	// because the server may return different HTML for XHR requests (omitting inline scripts).
-	var myId = null;
-	var navEl = document.querySelector('a.nav-link.accessible-nav-link');
-	if(navEl){
-		var navMatch = navEl.getAttribute('href').match(/\/athletes\/(\d+)/);
-		if(navMatch) myId = navMatch[1];
-	}
-	if(!myId){
-		// Fallback: search script content in the current page
-		var pageText = document.documentElement.innerHTML;
-		var pageMatch = pageText.match(/athlete_id:\s*(\d+)/);
-		if(pageMatch) myId = pageMatch[1];
-	}
+	var myId = findMyId();
 	if(!myId){
 		alert('Failed to get athlete ID.');
 		return;
 	}
-	// Fetch the dashboard only to obtain followingCount and followersCount for the progress bar
-	$.ajax({url:io.dashboard,dataType:'html'}).done(function(data){
-		var props=JSON.parse($(data).find('div.dashboard-mfe').eq(0).attr('data-react-props'));
-		var countObj = {
-			"following":{
-				"count":props.appContext.followingCount,
-				"href":'https://www.strava.com/athletes/' + myId + '/follows?type=following',
-				"list":[],
-				"page":0,
-				"complete":false
-			},
-			"followers":{
-				"count":props.appContext.followersCount,
-				"href":'https://www.strava.com/athletes/' + myId + '/follows?type=followers',
-				"list":[],
-				"page":0,
-				"complete":false
-			}
-		};
-		getList(countObj);
-	}).fail(function(jqXHR,textStatus,errorThrown){
-		console.log(jqXHR,textStatus,errorThrown);
-		alert('Failed to get data from "'+io.dashboard+'".')
-	})
+	/* The counts only drive the progress bar; when they are missing, the lists still load. */
+	var countObj = {
+		"following":{
+			"count":findCount(myId,'following'),
+			"href":'https://www.strava.com/athletes/' + myId + '/follows?type=following',
+			"list":[],
+			"page":0,
+			"complete":false
+		},
+		"followers":{
+			"count":findCount(myId,'followers'),
+			"href":'https://www.strava.com/athletes/' + myId + '/follows?type=followers',
+			"list":[],
+			"page":0,
+			"complete":false
+		}
+	};
+	getList(countObj);
+}
+
+/* Reads a follow count from the profile stat link on the current page (home page or own profile). */
+/* An abbreviated count such as "1.2K" is not exact, so it is treated as unknown. */
+function findCount(myId,type){
+	var link = document.querySelector('a[href*="/athletes/'+myId+'/follows?type='+type+'"]');
+	if(!link) return 0;
+	var text = link.textContent;
+	if(/\d\s*[kKmM]\b/.test(text)) return 0;
+	var digits = text.match(/\d[\d,.\s]*/);
+	return digits ? Number(digits[0].replace(/\D/g,'')) : 0;
+}
+
+/* Reads the signed-in athlete's ID from the rendered page (XHR responses can omit inline scripts). */
+/* Training log and new-post links exist only for the signed-in athlete, so another athlete's page cannot match. */
+function findMyId(){
+	var links = document.querySelectorAll('a[href*="/athletes/"]');
+	for(var i=0;i<links.length;i++){
+		var linkMatch = links[i].getAttribute('href').match(/^(?:https?:\/\/www\.strava\.com)?\/athletes\/(\d+)\/(?:training\/log|posts\/new)/);
+		if(linkMatch) return linkMatch[1];
+	}
+	var navEl = document.querySelector('a.nav-link.accessible-nav-link');
+	if(navEl){
+		var navMatch = (navEl.getAttribute('href') || '').match(/\/athletes\/(\d+)/);
+		if(navMatch) return navMatch[1];
+	}
+	var pageMatch = document.documentElement.innerHTML.match(/(?:athlete_id|currentAthleteId)\\?"?:\s*\\?"?(\d+)/);
+	return pageMatch ? pageMatch[1] : null;
+}
+
+/* Parses fetched HTML into a separate, inert document. $(html) builds the nodes in the live page, */
+/* where Strava's own scripts and image requests react to them. */
+function parseHtml(data){
+	return $(new DOMParser().parseFromString(typeof data === 'string' ? data : '', 'text/html'));
+}
+
+function showProgress(label,loaded,count){
+	$('#blinking_text_xyz').text(label);
+	if(count > 0){
+		var percentile = Math.min(100, Math.floor(100 * loaded / count));
+		$('#progressbar_inner_b_xyz').text(percentile+'%').stop(true,true).animate({'width':percentile+'%'});
+	}else{
+		$('#progressbar_inner_b_xyz').text(loaded).stop(true,true).css({'width':'100%'});
+	}
 }
 
 function getList(DYNAMIC){
 		if(!DYNAMIC.following.complete){
 			DYNAMIC.following.page++;
-			// The follows endpoint now returns HTML instead of JSON; parse the athlete list from the DOM
+			/* The follows endpoint now returns HTML instead of JSON; parse the athlete list from the DOM */
 			$.ajax({url:DYNAMIC.following.href + '&page=' + DYNAMIC.following.page,dataType:'html'}).fail(function(){
 				console.log('error')
 			}).done(function(data){
 				var items=[];
-				$(data).find('li[data-athlete-id]').each(function(){
+				parseHtml(data).find('li[data-athlete-id]').each(function(){
 					var athleteId=$(this).attr('data-athlete-id');
 					var name=$(this).find('.text-callout a').text().trim();
 					items.push({id:athleteId,name:name});
@@ -288,9 +313,7 @@ function getList(DYNAMIC){
 				}else{
 					DYNAMIC.following.complete = true;
 				}
-				var percentile = Math.floor(100 * (DYNAMIC.following.list.length/DYNAMIC.following.count));
-				$('#blinking_text_xyz').text(strings[lang].analyzingFollowing);
-				$('#progressbar_inner_b_xyz').text(percentile+'%').stop(true,true).animate({'width':percentile+'%'});
+				showProgress(strings[lang].analyzingFollowing,DYNAMIC.following.list.length,DYNAMIC.following.count);
 				getList(DYNAMIC);
 			})
 		}else if(!DYNAMIC.followers.complete){
@@ -299,7 +322,7 @@ function getList(DYNAMIC){
 				console.log('error')
 			}).done(function(data){
 				var items=[];
-				$(data).find('li[data-athlete-id]').each(function(){
+				parseHtml(data).find('li[data-athlete-id]').each(function(){
 					var athleteId=$(this).attr('data-athlete-id');
 					var name=$(this).find('.text-callout a').text().trim();
 					items.push({id:athleteId,name:name});
@@ -309,9 +332,7 @@ function getList(DYNAMIC){
 				}else{
 					DYNAMIC.followers.complete = true;
 				}
-				var percentile = Math.floor(100 * (DYNAMIC.followers.list.length/DYNAMIC.followers.count));
-				$('#blinking_text_xyz').text(strings[lang].analyzingFollowers);
-				$('#progressbar_inner_b_xyz').text(percentile+'%').stop(true,true).animate({'width':percentile+'%'});
+				showProgress(strings[lang].analyzingFollowers,DYNAMIC.followers.list.length,DYNAMIC.followers.count);
 				getList(DYNAMIC);
 			})
 		}else{
@@ -321,7 +342,7 @@ function getList(DYNAMIC){
 }
 
 function dynamicToIO(DYNAMIC){
-	// Sort by name since follow_status is no longer available in the HTML response
+	/* Sort by name since follow_status is no longer available in the HTML response */
 	DYNAMIC.following.list.sort(function(a, b){
 		return a.name.localeCompare(b.name);
 	});
@@ -332,7 +353,7 @@ function dynamicToIO(DYNAMIC){
 	DYNAMIC.followingId = [];
 	DYNAMIC.followersId = [];
 
-	// HTML pages only list active follows, so no follow_status filter is needed
+	/* HTML pages only list active follows, so no follow_status filter is needed */
 	for(var i=0;i<DYNAMIC.following.list.length;i++){
 		DYNAMIC.mergeId.push(DYNAMIC.following.list[i].id);
 		DYNAMIC.followingId.push(DYNAMIC.following.list[i].id);
